@@ -1,5 +1,5 @@
 import { desktopCopy, useDesktopLocale } from '@/lib/desktopCopy'
-import { memo, useMemo, useState, type KeyboardEvent } from 'react'
+import { memo, useMemo, useState, type DragEvent, type KeyboardEvent } from 'react'
 import { ChevronRight, MoreHorizontal, Pencil, Plus, Trash2 } from 'lucide-react'
 import { ArkProjectStackSvg } from '@/components/ui/ArkGlyphs'
 import { InlineEdit } from '@/components/ui/InlineEdit'
@@ -13,6 +13,9 @@ import type { Bot, BotGroup } from '@/types'
 import { BotListItem } from './BotListItem'
 import { ConfigureSectionsDialog } from './ConfigureSectionsDialog'
 import { t } from '@/lib/i18n'
+
+/** Private drag type for reordering sidebar sections (ignored by room/bot DnD). */
+const GROUP_DRAG_MIME = 'application/x-botark-group'
 
 /** ↑/↓ move between rows; Enter opens the focused one. */
 function moveBetweenRows(event: KeyboardEvent<HTMLElement>) {
@@ -32,12 +35,16 @@ function SectionHeader({
   group,
   botCount,
   collapsed,
-  onToggle
+  onToggle,
+  onGroupDragStart,
+  onGroupDragEnd
 }: {
   group: BotGroup
   botCount: number
   collapsed: boolean
   onToggle: () => void
+  onGroupDragStart: (event: DragEvent<HTMLButtonElement>) => void
+  onGroupDragEnd: () => void
 }) {
   const renameGroup = useBotStore((s) => s.renameGroup)
   const removeGroup = useBotStore((s) => s.removeGroup)
@@ -51,7 +58,11 @@ function SectionHeader({
   const listId = `group-${group.id}`
 
   return (
-    <div className="group/section relative flex h-7 items-center gap-0.5">
+    <div
+      data-section-header
+      title={renaming ? undefined : t('Drag to reorder')}
+      className="group/section relative flex h-7 items-center gap-0.5"
+    >
       {renaming ? (
         <div className="flex min-w-0 flex-1 items-center px-1.5">
           <InlineEdit
@@ -66,6 +77,9 @@ function SectionHeader({
       ) : (
         <button
           type="button"
+          draggable={!menuOpen}
+          onDragStart={onGroupDragStart}
+          onDragEnd={onGroupDragEnd}
           onClick={onToggle}
           aria-expanded={!collapsed}
           aria-controls={listId}
@@ -150,11 +164,37 @@ export function BotList() {
   const toggleGroup = useBotStore((s) => s.toggleGroup)
   const addGroup = useBotStore((s) => s.addGroup)
   const reorderBot = useBotStore((s) => s.reorderBot)
+  const reorderGroup = useBotStore((s) => s.reorderGroup)
   const [dragId, setDragId] = useState<string | null>(null)
   const [dropAt, setDropAt] = useState<string | null>(null)
+  const [groupDragId, setGroupDragId] = useState<string | null>(null)
+  const [groupDrop, setGroupDrop] = useState<{ beforeId: string | null } | null>(null)
   const [memberOver, setMemberOver] = useState(false)
   const pinnedBots = useMemo(() => bots.filter((b) => b.pinned), [bots])
   const [configureOpen, setConfigureOpen] = useState(false)
+
+  // `beforeId === null` means "drop at the end". Ignore no-op slots and
+  // unknown ids so the indicator never shows where nothing would move.
+  const setGroupDropTarget = (beforeId: string | null) => {
+    if (!groupDragId) return
+    const from = groups.findIndex((g) => g.id === groupDragId)
+    if (from < 0) return
+    if (beforeId !== null) {
+      if (beforeId === groupDragId || !groups.some((g) => g.id === beforeId)) return
+    }
+    const nextId = groups[from + 1]?.id ?? null
+    if (beforeId === groupDragId || beforeId === nextId) {
+      setGroupDrop((prev) => (prev === null ? prev : null))
+      return
+    }
+    setGroupDrop((prev) => (prev?.beforeId === beforeId ? prev : { beforeId }))
+  }
+
+  const finishGroupDrag = () => {
+    if (groupDragId && groupDrop) reorderGroup(groupDragId, groupDrop.beforeId)
+    setGroupDragId(null)
+    setGroupDrop(null)
+  }
 
   // Always-on Grok-like section chrome — include empty sections so New section is visible.
   const sections = useMemo(() => groups.map((group) => ({
@@ -216,7 +256,7 @@ export function BotList() {
         <div className="pointer-events-none absolute inset-x-2 top-1 z-10 rounded-lg bg-status-error/90 px-2 py-1 text-center text-[11.5px] font-medium text-white shadow">{desktopCopy("松开即可将该 Bot 移出群聊", "Drop here to remove this bot from the group chat")}</div>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto" onKeyDown={moveBetweenRows}>
-        <div className="flex flex-col gap-2.5 px-0 pt-0.5">
+        <div className="flex min-h-full flex-col gap-2.5 px-0 pt-1.5">
           {/* Grok Bot Pinned Tiles Grid (`sand-pinned-grid`) */}
           {pinnedBots.length > 0 && (
             <section aria-label={t('Pinned')} className="px-0.5 pb-1">
@@ -250,12 +290,38 @@ export function BotList() {
           {sections.map(({ group, bots: groupBots }) => {
             const isCollapsed = collapsed[group.id] === true
             const listId = `group-${group.id}`
+            const isGroupDragging = groupDragId === group.id
+            const showTopDrop = groupDragId !== null && !isGroupDragging && groupDrop?.beforeId === group.id
             return (
               <section
                 key={group.id}
                 aria-labelledby={`${listId}-label`}
-                onDragOver={(e) => dragId && e.preventDefault()}
+                className={cn(
+                  'relative',
+                  isGroupDragging && 'opacity-40',
+                  showTopDrop &&
+                    'before:absolute before:inset-x-2 before:-top-[5px] before:z-10 before:h-0.5 before:rounded-full before:bg-accent-500'
+                )}
+                onDragOver={(e) => {
+                  if (groupDragId) {
+                    if (isGroupDragging) return
+                    e.preventDefault()
+                    e.dataTransfer.dropEffect = 'move'
+                    const rect = e.currentTarget.getBoundingClientRect()
+                    const after = e.clientY > rect.top + rect.height / 2
+                    const target = groups.findIndex((g) => g.id === group.id)
+                    const nextId = groups[target + 1]?.id ?? null
+                    setGroupDropTarget(after ? nextId : group.id)
+                    return
+                  }
+                  if (dragId) e.preventDefault()
+                }}
                 onDrop={(e) => {
+                  if (groupDragId) {
+                    e.preventDefault()
+                    finishGroupDrag()
+                    return
+                  }
                   if (!dragId || e.defaultPrevented) return
                   e.preventDefault()
                   reorderBot(dragId, group.id, null)
@@ -268,6 +334,15 @@ export function BotList() {
                   botCount={groupBots.length}
                   collapsed={isCollapsed}
                   onToggle={() => toggleGroup(group.id)}
+                  onGroupDragStart={(e) => {
+                    setGroupDragId(group.id)
+                    e.dataTransfer.effectAllowed = 'move'
+                    e.dataTransfer.setData(GROUP_DRAG_MIME, group.id)
+                  }}
+                  onGroupDragEnd={() => {
+                    setGroupDragId(null)
+                    setGroupDrop(null)
+                  }}
                 />
                 {!isCollapsed && (
                   <ul id={listId} className="mt-0.5 flex flex-col gap-0.5">
@@ -312,6 +387,29 @@ export function BotList() {
               </section>
             )
           })}
+
+          {/* Trailing drop zone: move a section to the end of the list. */}
+          <div
+            className="relative min-h-3 flex-1"
+            onDragOver={(e) => {
+              if (!groupDragId) return
+              e.preventDefault()
+              e.dataTransfer.dropEffect = 'move'
+              setGroupDropTarget(null)
+            }}
+            onDrop={(e) => {
+              if (!groupDragId) return
+              e.preventDefault()
+              finishGroupDrag()
+            }}
+          >
+            {groupDragId && groupDrop?.beforeId === null && (
+              <div
+                aria-hidden
+                className="pointer-events-none absolute inset-x-2 -top-[5px] h-0.5 rounded-full bg-accent-500"
+              />
+            )}
+          </div>
         </div>
       </div>
 
