@@ -90,12 +90,14 @@ export const BotListItem = memo(function BotListItem({
   const [pokeSignal, setPokeSignal] = useState(0)
   const rowRef = useRef<HTMLButtonElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
+  const isPinnedTile = layout === 'pinned'
+  const isCollapsedRail = layout === 'collapsed'
 
   // Keep the native WebContentsView detached for the whole menu → inline rename
   // handoff. If the view re-attaches while the input is open, Electron moves
   // native focus to it ~750ms later and the input blurs shut before the user
   // can type. Holding one lock across both states avoids the re-attach.
-  useOverlayLock(menuOpen || renaming)
+  useOverlayLock(!isCollapsedRail && (menuOpen || renaming))
 
   // Rows live inside a draggable <li>/tile; disable dragging while renaming so
   // selecting text in the input doesn't start a row drag.
@@ -140,9 +142,6 @@ export const BotListItem = memo(function BotListItem({
     setRenaming(false)
     requestAnimationFrame(() => rowRef.current?.focus())
   }
-
-  const isPinnedTile = layout === 'pinned'
-  const isCollapsedRail = layout === 'collapsed'
 
   const body = isPinnedTile ? (
     <>
@@ -290,7 +289,7 @@ export const BotListItem = memo(function BotListItem({
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
       onContextMenu={(event) => {
-        if (renaming) return
+        if (renaming || isCollapsedRail) return
         event.preventDefault()
         setMenuOpen(true)
       }}

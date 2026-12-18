@@ -1,5 +1,5 @@
 import { desktopCopy, useDesktopLocale } from '@/lib/desktopCopy'
-import { memo, useMemo, useState, type DragEvent, type KeyboardEvent } from 'react'
+import { memo, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from 'react'
 import { ChevronRight, MoreHorizontal, Pencil, Plus, Trash2 } from 'lucide-react'
 import { ArkProjectStackSvg } from '@/components/ui/ArkGlyphs'
 import { InlineEdit } from '@/components/ui/InlineEdit'
@@ -51,16 +51,21 @@ function SectionHeader({
   const groups = useBotStore((s) => s.groups)
   const [renaming, setRenaming] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  const toggleRef = useRef<HTMLButtonElement>(null)
   // Hold the overlay lock across the menu → inline rename handoff so the native
   // web view doesn't re-attach (and steal focus from the input) mid-rename.
   useOverlayLock(menuOpen || renaming)
   const only = groups.length <= 1
   const listId = `group-${group.id}`
 
+  const handleRenameDone = () => {
+    setRenaming(false)
+    requestAnimationFrame(() => toggleRef.current?.focus())
+  }
+
   return (
     <div
       data-section-header
-      title={renaming ? undefined : t('Drag to reorder')}
       className="group/section relative flex h-7 items-center gap-0.5"
     >
       {renaming ? (
@@ -71,12 +76,14 @@ function SectionHeader({
             maxLength={40}
             className="h-7 w-full text-[12px] font-medium"
             onCommit={(name) => renameGroup(group.id, name)}
-            onDone={() => setRenaming(false)}
+            onDone={handleRenameDone}
           />
         </div>
       ) : (
         <button
+          ref={toggleRef}
           type="button"
+          title={t('Drag to reorder')}
           draggable={!menuOpen}
           onDragStart={onGroupDragStart}
           onDragEnd={onGroupDragEnd}
